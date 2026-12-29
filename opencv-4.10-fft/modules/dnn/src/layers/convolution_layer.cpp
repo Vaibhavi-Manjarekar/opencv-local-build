@@ -70,7 +70,6 @@ using namespace cv::dnn::cuda4dnn;
 #endif
 
 #include "cpu_kernels/convolution.hpp"
-#include "manual_fft_conv.hpp"
 
 namespace cv
 {
@@ -396,6 +395,41 @@ public:
             CV_Error(Error::StsError, format("Number of input channels should "
                      "be multiple of %d but got %d", weightShape[1], inpCn));
         CV_Assert(ngroups > 0 && inpCn % ngroups == 0 && outCn % ngroups == 0);
+
+
+        // FFT_FULL_WORKSPACE_OUTPUT
+        // Only the manually selected FFT layers emit full FFT workspaces.
+        const char* target = std::getenv("OPENCV_DNN_FFT_LAYER");
+        if (target != nullptr &&
+            (std::strcmp(target, "all") == 0 ||
+             std::strcmp(name.c_str(), target) == 0))
+        {
+            if (inpShape.size() != 2)
+                CV_Error(Error::StsNotImplemented,
+                         "Full-workspace FFT mode supports Conv2D only.");
+
+            if (!padMode.empty())
+                CV_Error(Error::StsNotImplemented,
+                         "Use explicit padding for full-workspace FFT mode.");
+
+            for (int axis = 0; axis < 2; ++axis)
+            {
+                const int needed =
+                    inpShape[axis] +
+                    static_cast<int>(pads_begin[axis]) +
+                    static_cast<int>(pads_end[axis]);
+
+                int grid = 1;
+                while (grid < needed)
+                {
+                    if (grid > 1073741823)
+                        CV_Error(Error::StsOutOfRange, "FFT grid too large.");
+                    grid *= 2;
+                }
+
+                outShape[axis + 2] = grid;
+            }
+        }
 
         outputs.resize(1, outShape);
 
@@ -1311,16 +1345,24 @@ public:
 
             const bool useManualFFT =
                 fftTargetLayer != nullptr &&
-                std::strcmp(name.c_str(), fftTargetLayer) == 0;
+                (std::strcmp(fftTargetLayer, "all") == 0 ||
+                 std::strcmp(name.c_str(), fftTargetLayer) == 0);
 
             if (useManualFFT)
             {
+                //make a cout to say fft case
                 CV_Assert(activ.empty());
                 CV_Assert(!fusedAdd);
 
                 const Mat biasMat =
                     blobs.size() > 1 ? blobs[1] : Mat();
 
+                    //step 1 -> pad kernel out ot n x n and fill with 0
+                    //step 2-> apply fft to padded kernel and then input. so each fft is 2 1D fft to make 1 2D fft
+                    //we're recomputing the kernel every time
+                    //step 3-> pointwise multiply I and K
+                    //step 4-> IFFT back into time domain -> n x n output matrix
+                    //need to downsample to get correct dimentions (like pooling or smth)
                 runManualFFTConv(
                     inputs[0],
                     outputs[0],
@@ -1331,10 +1373,12 @@ public:
                     strides,
                     pads_begin,
                     pads_end,
-                    dilations);
+                    dilations,
+                    name);
             }
             else
             {
+                //make a cout to say default case
                 fastConvImpl->fftLayerName = name;
 
                 runFastConv(

@@ -1,3 +1,6 @@
+#include <utility>
+#include <vector>
+#include <algorithm>
 // This file is part of OpenCV project.
 // It is subject to the license terms in the LICENSE file found in the top-level directory
 // of this distribution and at http://opencv.org/license.html.
@@ -1106,238 +1109,6 @@ static inline void packInputData(char* inpbuf_task, float* inp, const int* ofsta
     }
 }
 
-namespace counted_fft {
-
-static thread_local uint64_t flopCount = 0;
-static thread_local uint64_t transcendentalCalls = 0;
-static thread_local uint64_t comparisonCount = 0;
-static thread_local bool counting = false;
-
-inline void start()
-{
-    flopCount = 0;
-    transcendentalCalls = 0;
-    comparisonCount = 0;
-    counting = true;
-}
-
-inline uint64_t stop()
-{
-    counting = false;
-    return flopCount;
-}
-
-inline void addFlops(uint64_t count)
-{
-    if (counting)
-        flopCount += count;
-}
-
-inline uint64_t current()
-{
-    return flopCount;
-}
-
-struct Complex
-{
-    float re;
-    float im;
-};
-
-inline Complex add(const Complex& a, const Complex& b)
-{
-    addFlops(2);
-
-    return {
-        a.re + b.re,
-        a.im + b.im
-    };
-}
-
-inline Complex subtract(const Complex& a, const Complex& b)
-{
-    addFlops(2);
-
-    return {
-        a.re - b.re,
-        a.im - b.im
-    };
-}
-
-inline Complex multiply(const Complex& a, const Complex& b)
-{
-    addFlops(6);
-
-    return {
-        a.re * b.re - a.im * b.im,
-        a.re * b.im + a.im * b.re
-    };
-}
-
-inline bool isPowerOfTwo(size_t n)
-{
-    return n != 0 && (n & (n - 1)) == 0;
-}
-
-inline int nextPowerOfTwo(int value)
-{
-    CV_Assert(value > 0);
-
-    int result = 1;
-
-    while (result < value)
-        result <<= 1;
-
-    return result;
-}
-
-static void fft1D(
-    std::vector<Complex>& values,
-    bool inverse)
-{
-    const size_t n = values.size();
-
-    CV_Assert(isPowerOfTwo(n));
-
-    // Bit-reversal permutation. No floating-point operations.
-    for (size_t i = 1, j = 0; i < n; ++i)
-    {
-        size_t bit = n >> 1;
-
-        for (; j & bit; bit >>= 1)
-            j ^= bit;
-
-        j ^= bit;
-
-        if (i < j)
-            std::swap(values[i], values[j]);
-    }
-
-    constexpr float pi =
-        3.14159265358979323846f;
-
-    for (size_t len = 2; len <= n; len <<= 1)
-    {
-        const float angle =
-            (inverse ? 2.0f : -2.0f) *
-            pi /
-            static_cast<float>(len);
-
-        // Trigonometric calls are tracked separately because they are not
-        // conventionally assigned one FLOP each.
-        if (counting)
-            transcendentalCalls += 2;
-
-        const Complex root = {
-            std::cos(angle),
-            std::sin(angle)
-        };
-
-        for (size_t base = 0; base < n; base += len)
-        {
-            Complex twiddle = {1.0f, 0.0f};
-
-            for (size_t offset = 0;
-                 offset < len / 2;
-                 ++offset)
-            {
-                const Complex even =
-                    values[base + offset];
-
-                const Complex odd =
-                    multiply(
-                        values[base + offset + len / 2],
-                        twiddle
-                    );
-
-                values[base + offset] =
-                    add(even, odd);
-
-                values[base + offset + len / 2] =
-                    subtract(even, odd);
-
-                twiddle = multiply(twiddle, root);
-            }
-        }
-    }
-
-    if (inverse)
-    {
-        const float scale =
-            static_cast<float>(n);
-
-        for (Complex& value : values)
-        {
-            addFlops(2);
-            value.re /= scale;
-            value.im /= scale;
-        }
-    }
-}
-
-static void fft2D(
-    std::vector<Complex>& values,
-    int rows,
-    int cols,
-    bool inverse)
-{
-    CV_Assert(rows > 0 && cols > 0);
-    CV_Assert(isPowerOfTwo(
-        static_cast<size_t>(rows)
-    ));
-    CV_Assert(isPowerOfTwo(
-        static_cast<size_t>(cols)
-    ));
-    CV_Assert(
-        values.size() ==
-        static_cast<size_t>(rows) *
-        static_cast<size_t>(cols)
-    );
-
-    std::vector<Complex> row(cols);
-
-    for (int r = 0; r < rows; ++r)
-    {
-        for (int c = 0; c < cols; ++c)
-        {
-            row[c] = values[
-                static_cast<size_t>(r) * cols + c
-            ];
-        }
-
-        fft1D(row, inverse);
-
-        for (int c = 0; c < cols; ++c)
-        {
-            values[
-                static_cast<size_t>(r) * cols + c
-            ] = row[c];
-        }
-    }
-
-    std::vector<Complex> column(rows);
-
-    for (int c = 0; c < cols; ++c)
-    {
-        for (int r = 0; r < rows; ++r)
-        {
-            column[r] = values[
-                static_cast<size_t>(r) * cols + c
-            ];
-        }
-
-        fft1D(column, inverse);
-
-        for (int r = 0; r < rows; ++r)
-        {
-            values[
-                static_cast<size_t>(r) * cols + c
-            ] = column[r];
-        }
-    }
-}
-
-} // namespace counted_fft
 
 
 struct FFTConvStats
@@ -1367,43 +1138,38 @@ struct FFTConvStats
 
 
 
-static int nextPowerOfTwoForFFT(int value)
+
+
+
+static int manualFFTGridSize(int value)
 {
     CV_Assert(value > 0);
-
-    int result = 1;
-
-    while (result < value)
-        result <<= 1;
-
-    return result;
+    int size = 1;
+    while (size < value)
+    {
+        CV_Assert(size <= 1073741823);
+        size *= 2;
+    }
+    return size;
 }
 
-static bool runFFTConv2D(
+void runManualFFTConv(
     const Mat& input,
     Mat& output,
-    const Ptr<FastConv>& conv,
-    const Ptr<ActivationLayer>& actLayer,
-    const std::vector<float>& reluslope,
-    bool fusedAdd,
-    FFTConvStats& stats)
+    const Mat& weights,
+    const Mat& bias,
+    int groups,
+    const std::vector<size_t>& kernelSize,
+    const std::vector<size_t>& strides,
+    const std::vector<size_t>& padsBegin,
+    const std::vector<size_t>& padsEnd,
+    const std::vector<size_t>& dilations,
+    const cv::String& layerName)
 {
-    stats = FFTConvStats();
+    (void)strides;
 
-    // Initial correctness-oriented OpenCV DFT path.
-    if (input.dims != 4 ||
-        output.dims != 4 ||
-        input.type() != CV_32F ||
-        output.type() != CV_32F ||
-        conv->conv_dim != CONV_2D ||
-        conv->weightsFFTSpatial.empty() ||
-        fusedAdd ||
-        !actLayer.empty())
-    {
-        return false;
-    }
 
-    (void)reluslope;
+
 
     const int N = input.size[0];
     const int C = input.size[1];
@@ -1411,54 +1177,30 @@ static bool runFFTConv2D(
     const int Wi = input.size[3];
 
     const int K = output.size[1];
-    const int Ho = output.size[2];
-    const int Wo = output.size[3];
-
-    const int groups = conv->ngroups;
-
-    CV_Assert(groups > 0);
-    CV_Assert(C % groups == 0);
-    CV_Assert(K % groups == 0);
 
     const int Cg = C / groups;
     const int Kg = K / groups;
 
-    const int Hk = conv->Hk;
-    const int Wk = conv->Wk;
+    const int Hk = static_cast<int>(kernelSize[0]);
+    const int Wk = static_cast<int>(kernelSize[1]);
 
-    const int effectiveHk =
-        conv->dilation_h * (Hk - 1) + 1;
+    const int effectiveHk = Hk;
 
-    const int effectiveWk =
-        conv->dilation_w * (Wk - 1) + 1;
+    const int effectiveWk = Wk;
 
     const int paddedHi =
-        Hi + conv->pad_top + conv->pad_bottom;
+        Hi + static_cast<int>(padsBegin[0]) + static_cast<int>(padsEnd[0]);
 
     const int paddedWi =
-        Wi + conv->pad_left + conv->pad_right;
+        Wi + static_cast<int>(padsBegin[1]) + static_cast<int>(padsEnd[1]);
 
     // Safe dimensions for full linear convolution.
-    const int fftRows =
-        nextPowerOfTwoForFFT(
-            paddedHi + effectiveHk - 1
-        );
+    const int fftRows = manualFFTGridSize(paddedHi);
 
-    const int fftCols =
-        nextPowerOfTwoForFFT(
-            paddedWi + effectiveWk - 1
-        );
-
-    stats.fftRows = fftRows;
-    stats.fftCols = fftCols;
-
-    CV_Assert(conv->weightsFFTSpatial.type() == CV_32F);
-    CV_Assert(conv->weightsFFTSpatial.isContinuous());
-
-   
+    const int fftCols = manualFFTGridSize(paddedWi);
 
     const float* allWeights =
-        conv->weightsFFTSpatial.ptr<float>();
+        weights.ptr<float>();
 
     /*
      * Input spectra:
@@ -1503,8 +1245,8 @@ static bool runFFTConv2D(
             {
                 float* destination =
                     plane.ptr<float>(
-                        y + conv->pad_top
-                    ) + conv->pad_left;
+                        y + static_cast<int>(padsBegin[0])
+                    ) + static_cast<int>(padsBegin[1]);
 
                 std::copy(
                     source +
@@ -1564,13 +1306,9 @@ static bool runFFTConv2D(
                             kx
                         ];
 
-                    const int flippedY =
-                        (Hk - 1 - ky) *
-                        conv->dilation_h;
+                    const int flippedY = Hk - 1 - ky;
 
-                    const int flippedX =
-                        (Wk - 1 - kx) *
-                        conv->dilation_w;
+                    const int flippedX = Wk - 1 - kx;
 
                     plane.at<float>(
                         flippedY,
@@ -1681,23 +1419,12 @@ static bool runFFTConv2D(
                              x < fftCols;
                              ++x)
                         {
-                            const float ar =
-                                inputRow[x][0];
-
-                            const float ai =
-                                inputRow[x][1];
-
-                            const float br =
-                                weightRow[x][0];
-
-                            const float bi =
-                                weightRow[x][1];
 
                             const float real =
-                                ar * br - ai * bi;
+                                inputRow[x][0] * weightRow[x][0] - inputRow[x][1] * weightRow[x][1];
 
                             const float imag =
-                                ar * bi + ai * br;
+                                inputRow[x][0] * weightRow[x][1] + inputRow[x][1] * weightRow[x][0];
 
                             if (cg == 0)
                             {
@@ -1741,59 +1468,21 @@ static bool runFFTConv2D(
                  *
                  * effective kernel size - 1.
                  */
-                const int cropY =
-                    effectiveHk - 1;
+                // FFT_FULL_WORKSPACE_WRITE
+                // No valid-region crop or convolution-stride selection.
+                const float biasValue =
+                    bias.empty() ? 0.0f : bias.ptr<float>()[k];
 
-                const int cropX =
-                    effectiveWk - 1;
+                float* destination = output.ptr<float>(n, k);
 
-                const float bias =
-                    conv->biasBuf.empty()
-                        ? 0.0f
-                        : conv->biasBuf[k];
-
-                float* destination =
-                    output.ptr<float>(n, k);
-
-                for (int oy = 0; oy < Ho; ++oy)
+                for (int y = 0; y < fftRows; ++y)
                 {
-                    const int sourceY =
-                        cropY +
-                        oy * conv->stride_h;
-
-                    CV_Assert(
-                        sourceY >= 0 &&
-                        sourceY < inversePlane.rows
-                    );
-
-                    const float* sourceRow =
-                        inversePlane.ptr<float>(
-                            sourceY
-                        );
-
-                    for (int ox = 0; ox < Wo; ++ox)
+                    const float* source = inversePlane.ptr<float>(y);
+                    for (int x = 0; x < fftCols; ++x)
                     {
-                        const int sourceX =
-                            cropX +
-                            ox * conv->stride_w;
-
-                        CV_Assert(
-                            sourceX >= 0 &&
-                            sourceX < inversePlane.cols
-                        );
-
-                        float value =
-                            sourceRow[sourceX];
-
-                        if (!conv->biasBuf.empty())
-                        {
-                            value += bias;
-                        }
-
                         destination[
-                            static_cast<size_t>(oy) *
-                            Wo + ox
-                        ] = value;
+                            static_cast<size_t>(y) * fftCols + x
+                        ] = source[x] + biasValue;
                     }
                 }
             }
@@ -1803,13 +1492,14 @@ static bool runFFTConv2D(
     cv::fft_flop_counter::disable();
 
     std::cout
-        << "layer=" << conv->fftLayerName
+        << "layer=" << layerName
         << " total_real_mults=" << cv::fft_flop_counter::mults()
         << " total_real_adds=" << cv::fft_flop_counter::adds()
         << " total_flops=" << cv::fft_flop_counter::value()
         << '\n';
 
-    return true;
+    return;
+
 }
 
 void runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& conv, int ntasks,
@@ -1883,27 +1573,7 @@ void runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& co
     else
         activ = nullptr;
 
-    const char* fftEnv = std::getenv("OPENCV_DNN_USE_FFT");
-    const bool useFFT =
-        fftEnv != nullptr &&
-        std::string(fftEnv) == "1";
 
-    if (useFFT && conv_dim == CONV_2D)
-    {
-        FFTConvStats fftStats;
-
-        if (runFFTConv2D(
-                input,
-                output,
-                conv,
-                actLayer,
-                reluslope,
-                fusedAdd,
-                fftStats))
-        {
-            return;
-        }
-    }
 
     if (conv->conv_type == CONV_TYPE_WINOGRAD3X3) // winograd
     {

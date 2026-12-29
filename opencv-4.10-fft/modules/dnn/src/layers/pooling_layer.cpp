@@ -1,3 +1,6 @@
+#include <iostream>
+#include <cstdint>
+#include <atomic>
 /*M///////////////////////////////////////////////////////////////////////////////////////
 //
 //  IMPORTANT: READ BEFORE DOWNLOADING, COPYING, INSTALLING OR USING.
@@ -93,6 +96,10 @@ static inline int roundRoiSize(float v)
 {
     return (int)(v + (v >= 0.f ? 0.5f : -0.5f));
 }
+
+
+// Source-level comparison counter for scalar max pooling.
+static std::atomic<std::uint64_t> manualPoolComparisons(0);
 
 class PoolingLayerImpl CV_FINAL : public PoolingLayer
 {
@@ -792,7 +799,7 @@ public:
             int stride_w = strides.back();
             bool compMaxIdx = computeMaxIdx;
 
-#if CV_SIMD128
+#if 0 /* scalar pooling comparison experiment */
             const int* ofsptr = ofsbuf.empty() ? 0 : (const int*)&ofsbuf[0];
             if (poolingType == MAX && !compMaxIdx && !ofsptr)
                 CV_Error(Error::StsBadArg, "ofsbuf should be initialized in this mode");
@@ -879,7 +886,7 @@ public:
                                 dstMaskData[x0] = -1;
                             continue;
                         }
-#if CV_SIMD128
+#if 0 /* scalar pooling comparison experiment */
                         if( isPool2D && xstart > 0 && x0 + 7 < x1 && (x0 + 7) * stride_w - pad_l + kernel_w < inp_width )
                         {
                             if( compMaxIdx )
@@ -986,7 +993,14 @@ public:
                         {
                             const float* first = srcData + xstart;
                             const float* last = srcData + xend;
-                            const float* max_elem = std::max_element(first, last);
+                            const float* max_elem = std::max_element(
+                                first, last,
+                                [](float a, float b)
+                                {
+                                    manualPoolComparisons.fetch_add(
+                                        1, std::memory_order_relaxed);
+                                    return a < b;
+                                });
                             if (max_elem!=last)
                             {
                                 dstData[x0] = *max_elem;
@@ -1008,6 +1022,7 @@ public:
                                         {
                                             const int index = d * inp_width * inp_height + y * inp_width + x;
                                             float val = srcData[index];
+                                            manualPoolComparisons.fetch_add(1, std::memory_order_relaxed);
                                             if (val > max_val)
                                             {
                                                 max_val = val;
@@ -1026,6 +1041,8 @@ public:
                                             const int index = d * inp_width * inp_height + y * inp_width + x;
                                             float val = srcData[index];
                                             max_val = std::max(max_val, val);
+                                            manualPoolComparisons.fetch_add(1, std::memory_order_relaxed); //i think this is where the actual pooling operation is done
+                                            //so we count these as flops as a comparitor but add it to the total
                                         }
                                     }
                                 }
@@ -1045,7 +1062,7 @@ public:
                         float inv_kernel_area = avePoolPaddedArea ? xdelta * ydelta * ddelta :
                                                 ((dend - dstart) * (yend - ystart) * (xend - xstart));
                         inv_kernel_area = poolingType == AVE ? 1.0 / inv_kernel_area : 1.0;
-#if CV_SIMD128
+#if 0 /* scalar pooling comparison experiment */
                         if( isPool2D && xstart > 0 && x0 + 7 < x1 && (x0 + 7) * stride_w - pad_l + kernel_w < inp_width )
                         {
                             v_float32x4 sum_val0 = v_setzero_f32(), sum_val1 = v_setzero_f32();
@@ -1120,6 +1137,7 @@ public:
                                 const int index = y * inp_width + x;
                                 float val = srcData[index];
                                 max_val = std::max(max_val, val);
+                                manualPoolComparisons.fetch_add(1, std::memory_order_relaxed);
                             }
                         dstData[x0] = max_val;
                     }
@@ -1162,9 +1180,26 @@ public:
 
     void maxPooling(Mat &src, Mat &dst, Mat &mask)
     {
+        manualPoolComparisons.store(0, std::memory_order_relaxed);
+
         const int nstripes = getNumThreads();
         Mat rois;
-        PoolingInvoker::run(src, rois, dst, mask, kernel_size, strides, pads_begin, pads_end, avePoolPaddedArea, type, spatialScale, computeMaxIdx, nstripes);
+        PoolingInvoker::run(
+            src, rois, dst, mask,
+            kernel_size, strides, pads_begin, pads_end,
+            avePoolPaddedArea, type, spatialScale,
+            computeMaxIdx, nstripes);
+
+        const std::uint64_t comparisons =
+            manualPoolComparisons.load(std::memory_order_relaxed);
+
+        std::cout
+            << "layer=" << name
+            << " total_real_mults=0"
+            << " total_real_adds=0"
+            << " total_comparisons=" << comparisons
+            << " total_flops=" << comparisons
+            << '\n';
     }
 
     void avePooling(Mat &src, Mat &dst)

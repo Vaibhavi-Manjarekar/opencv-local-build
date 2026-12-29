@@ -1102,92 +1102,17 @@ DFT(const OcvDftOptions & c, const Complex<T>* src, Complex<T>* dst)
     }
 
     n = 1;
-    // 1. power-2 transforms
-    if( (c.factors[0] & 1) == 0 )
+
+    // Scalar radix-2 only: no radix-4 or SIMD butterflies.
+    if ((c.factors[0] & 1) == 0)
     {
-        if( c.factors[0] >= 4 && c.haveSSE3)
+        while (n < c.factors[0])
         {
-            DFT_VecR4<T> vr4;
-            n = vr4(dst, c.factors[0], c.n, dw0, wave);
-        }
-
-        // radix-4 transform
-        for( ; n*4 <= c.factors[0]; )
-        {
-            nx = n;
-            n *= 4;
-            dw0 /= 4;
-
-            for( i = 0; i < c.n; i += n )
-            {
-                Complex<T> *v0, *v1;
-                T r0, i0, r1, i1, r2, i2, r3, i3, r4, i4;
-
-                v0 = dst + i;
-                v1 = v0 + nx*2;
-
-                r0 = v1[0].re; i0 = v1[0].im;
-                r4 = v1[nx].re; i4 = v1[nx].im;
-
-                r1 = r0 + r4; i1 = i0 + i4;
-                r3 = i0 - i4; i3 = r4 - r0;
-
-                r2 = v0[0].re; i2 = v0[0].im;
-                r4 = v0[nx].re; i4 = v0[nx].im;
-
-                r0 = r2 + r4; i0 = i2 + i4;
-                r2 -= r4; i2 -= i4;
-
-                v0[0].re = r0 + r1; v0[0].im = i0 + i1;
-                v1[0].re = r0 - r1; v1[0].im = i0 - i1;
-                v0[nx].re = r2 + r3; v0[nx].im = i2 + i3;
-                v1[nx].re = r2 - r3; v1[nx].im = i2 - i3;
-                countFFTFlops(0, 16);
-
-                for( j = 1, dw = dw0; j < nx; j++, dw += dw0 )
-                {
-                    v0 = dst + i + j;
-                    v1 = v0 + nx*2;
-
-                    r2 = v0[nx].re*wave[dw*2].re - v0[nx].im*wave[dw*2].im;
-                    i2 = v0[nx].re*wave[dw*2].im + v0[nx].im*wave[dw*2].re;
-                    r0 = v1[0].re*wave[dw].im + v1[0].im*wave[dw].re;
-                    i0 = v1[0].re*wave[dw].re - v1[0].im*wave[dw].im;
-                    r3 = v1[nx].re*wave[dw*3].im + v1[nx].im*wave[dw*3].re;
-                    i3 = v1[nx].re*wave[dw*3].re - v1[nx].im*wave[dw*3].im;
-
-                    r1 = i0 + i3; i1 = r0 + r3;
-                    r3 = r0 - r3; i3 = i3 - i0;
-                    r4 = v0[0].re; i4 = v0[0].im;
-
-                    r0 = r4 + r2; i0 = i4 + i2;
-                    r2 = r4 - r2; i2 = i4 - i2;
-
-                    v0[0].re = r0 + r1; v0[0].im = i0 + i1;
-                    v1[0].re = r0 - r1; v1[0].im = i0 - i1;
-                    v0[nx].re = r2 + r3; v0[nx].im = i2 + i3;
-                    v1[nx].re = r2 - r3; v1[nx].im = i2 - i3;
-                    countFFTFlops(12, 22);
-                }
-            }
-        }
-
-        for( ; n < c.factors[0]; )
-        {
-            // do the remaining radix-2 transform
             n *= 2;
             dw0 /= 2;
 
-            if(c.haveSSE3)
-            {
-                DFT_VecR2<T> vr2;
-                vr2(dst, c.n, n, dw0, wave);
-            }
-            else
-            {
-                DFT_R2<T> vr2;
-                vr2(dst, c.n, n, dw0, wave);
-            }
+            DFT_R2<T> radix2;
+            radix2(dst, c.n, n, dw0, wave);
         }
     }
 
@@ -1310,7 +1235,7 @@ DFT(const OcvDftOptions & c, const Complex<T>* src, Complex<T>* dst)
         for( i = 0; i < c.n; i++ )
         {
             T t0 = dst[i].re*re_scale;
-            T t1 = dst[i].im*im_scale;
+            T t1 = dst[i].im*im_scale; //2
             dst[i].re = t0;
             dst[i].im = t1;
             countFFTFlops(2, 0);
@@ -1403,7 +1328,7 @@ RealDFT(const OcvDftOptions & c, const T* src, T* dst)
     {
         T t0, t;
         T h1_re, h1_im, h2_re, h2_im;
-        T scale2 = scale*(T)0.5;
+        T scale2 = scale*(T)0.5; //this one
         countFFTFlops(1, 0);
         int n2 = n >> 1;
 
@@ -1422,9 +1347,9 @@ RealDFT(const OcvDftOptions & c, const T* src, T* dst)
 
         c.factors[0] <<= 1;
 
-        t = dst[0] - dst[1];
-        dst[0] = (dst[0] + dst[1])*scale;
-        dst[1] = t*scale;
+        t = dst[0] - dst[1]; //1
+        dst[0] = (dst[0] + dst[1])*scale; //1 add 1 mult
+        dst[1] = t*scale; //1
         countFFTFlops(2, 2);
 
         t0 = dst[n2];
@@ -1437,29 +1362,29 @@ RealDFT(const OcvDftOptions & c, const T* src, T* dst)
         {
             /* calc odd */
             h2_re = scale2*(dst[j+1] + t);
-            h2_im = scale2*(dst[n-j] - dst[j]);
+            h2_im = scale2*(dst[n-j] - dst[j]); //2 add, 2 mult
 
             /* calc even */
             h1_re = scale2*(dst[j] + dst[n-j]);
-            h1_im = scale2*(dst[j+1] - t);
+            h1_im = scale2*(dst[j+1] - t); //2 add, 2 mult
 
             /* rotate */
             t = h2_re*wave->re - h2_im*wave->im;
-            h2_im = h2_re*wave->im + h2_im*wave->re;
+            h2_im = h2_re*wave->im + h2_im*wave->re; //2 add, 4 mult
             h2_re = t;
             t = dst[n-j-1];
 
             dst[j-1] = h1_re + h2_re;
             dst[n-j-1] = h1_re - h2_re;
             dst[j] = h1_im + h2_im;
-            dst[n-j] = h2_im - h1_im;
+            dst[n-j] = h2_im - h1_im; //4 add
             countFFTFlops(8, 10);
         }
 
         if( j <= n2 )
         {
             dst[n2-1] = t0*scale;
-            dst[n2] = -t*scale;
+            dst[n2] = -t*scale; //2
             countFFTFlops(2, 0);
         }
     }
@@ -1562,7 +1487,7 @@ CCSIDFT(const OcvDftOptions & c, const T* src, T* dst)
 
         t = src[1];
         t0 = (src[0] + src[n-1]);
-        t1 = (src[n-1] - src[0]);
+        t1 = (src[n-1] - src[0]); //2
         dst[0] = t0;
         dst[1] = t1;
         countFFTFlops(0, 2);

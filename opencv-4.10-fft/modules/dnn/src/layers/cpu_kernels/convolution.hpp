@@ -108,6 +108,19 @@ Ptr<FastConv> initFastConv(
         bool useWinograd);
 
 // It contains different computing branches, like winograd, 1x1 conv.
+void runManualFFTConv(
+    const Mat& input,
+    Mat& output,
+    const Mat& weights,
+    const Mat& bias,
+    int groups,
+    const std::vector<size_t>& kernelSize,
+    const std::vector<size_t>& strides,
+    const std::vector<size_t>& padsBegin,
+    const std::vector<size_t>& padsEnd,
+    const std::vector<size_t>& dilations,
+    const cv::String& layerName);
+
 void runFastConv(InputArray _input, OutputArray _output, const Ptr<FastConv>& conv, int ntasks,
                    const Ptr<ActivationLayer>& actLayer, const std::vector<float>& reluslope, bool fusedAdd);
 
